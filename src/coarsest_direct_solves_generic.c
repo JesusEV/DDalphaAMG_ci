@@ -591,6 +591,8 @@ void direct_solves_set_reset_PRECISION( level_struct *lx, struct Thread *threadi
     g.coarsest_time = 0;
     g.coarsest_solve_time = 0;
     g.scalap_comm_time = 0;
+    g.scalap_mv_time = 0;   // M2a: pgemv in step 2 (without vector redistribution)
+    g.scalap_oe_time = 0;   // M2a: odd-even steps 1 and 3
     if (g.on_solve) {
       level_struct *l = lx;
       for (int i = 1; i<g.num_levels; i++) l = l->next_level;
@@ -1000,6 +1002,10 @@ void coarse_scalap_factorize_PRECISION( level_struct *l, struct Thread *threadin
      */
     lapack_int ione = 1, info = 0;
     lapack_int N_h = g.ds->N_h;
+    // M2a timers: collective over all processes (1 thread per process); the barrier before
+    // each MPI_Wtime() makes every time the time of the slowest process
+    double t_m2a = 0, t_form_S = 0, t_getrf = 0, t_getri = 0;
+    MPI_Barrier( MPI_COMM_WORLD ); t_m2a = MPI_Wtime();
 
     //1. distribute the three matrices to the 2d block cyclic pattern
     scalap_1d_2d_A_PRECISION( l, threading );
@@ -1012,17 +1018,29 @@ void coarse_scalap_factorize_PRECISION( level_struct *l, struct Thread *threadin
 			 g.ds->Deo2d, &ione, &ione, g.ds->desc_mat2d,
 			 g.ds->DooinvDoe2d, &ione, &ione, g.ds->desc_mat2d,
 			 &beta, g.ds->S2d, &ione, &ione, g.ds->desc_mat2d );
+    }
+    MPI_Barrier( MPI_COMM_WORLD ); t_form_S = MPI_Wtime() - t_m2a; t_m2a = MPI_Wtime();
 
+    if ( g.ds->myrow2d >= 0 ){
 	//3. LU decomposition of S
 	pgetrf_PRECISION( &N_h, &N_h, g.ds->S2d, &ione, &ione, g.ds->desc_mat2d, g.ds->ipiv, &info );
         if (info != 0 ) error0("Error during pgetrf_(), info = %d\n", info);
+    }
+    MPI_Barrier( MPI_COMM_WORLD ); t_getrf = MPI_Wtime() - t_m2a; t_m2a = MPI_Wtime();
 
+    if ( g.ds->myrow2d >= 0 ){
 	//4. explicit inverse S^{-1} (workspace allocated in coarse_scalap_init_PRECISION)
 	lapack_int lwork = g.ds->lwork, liwork = g.ds->liwork;
 	pgetri_PRECISION( &N_h, g.ds->S2d, &ione, &ione, g.ds->desc_mat2d, g.ds->ipiv,
 			  g.ds->work, &lwork, g.ds->iwork, &liwork, &info );
         if (info != 0 ) error0("Error during pgetri_(), info = %d\n", info);
     }
+    MPI_Barrier( MPI_COMM_WORLD ); t_getri = MPI_Wtime() - t_m2a;
+
+    // M2a: output lines (text must stay as is, auswertung.py parses it)
+    printf0("scalap factorize: form S (1D->2D + pcgemm) time (seconds) : %lf\n", t_form_S);
+    printf0("scalap factorize: pcgetrf time (seconds) : %lf\n", t_getrf);
+    printf0("scalap factorize: pcgetri time (seconds) : %lf\n", t_getri);
 }
 
 
@@ -1039,11 +1057,18 @@ void coarse_scalap_apply_Sinv_PRECISION( vector_PRECISION x, vector_PRECISION b,
     //rhs2d = b_e
     scalap_1d_2d_vec_PRECISION( b, l, threading );
     //sol2d = S^{-1} rhs2d   (separate output vector, PBLAS does not allow x == y)
+    START_MASTER(threading)
+    g.scalap_mv_time -= MPI_Wtime();   // M2a
+    END_MASTER(threading)
     if ( g.ds->myrow2d >= 0 ){
 	pgemv_PRECISION( &trans, &N_h, &N_h, &alpha, g.ds->S2d, &ione, &ione, g.ds->desc_mat2d,
 			 g.ds->rhs2d, &ione, &ione, g.ds->desc_vec2d, &ione,
 			 &beta, g.ds->sol2d, &ione, &ione, g.ds->desc_vec2d, &ione );
     }
+    START_MASTER(threading)
+    g.scalap_mv_time += MPI_Wtime();   // M2a
+    END_MASTER(threading)
+    SYNC_CORES(threading);
     //x_e = sol2d
     scalap_2d_1d_vec_PRECISION( x, l, threading );
 }
@@ -1063,18 +1088,32 @@ void coarse_scalap_solve_oddeven_PRECISION( vector_PRECISION x, vector_PRECISION
 	END_MASTER(threading)
         SYNC_CORES(threading);
 
+	START_MASTER(threading)
+	g.scalap_oe_time -= MPI_Wtime();   // M2a: step 1
+	END_MASTER(threading)
 	//1. x_o = D_oo^{-1} b_o,  b_e <- b_e - D_eo x_o
 	coarse_diag_oo_inv_PRECISION( x, b, op, l, threading );
 	coarse_n_hopping_term_PRECISION( b, x, op, _EVEN_SITES, l, threading );
+	START_MASTER(threading)
+	g.scalap_oe_time += MPI_Wtime();
+	END_MASTER(threading)
+	SYNC_CORES(threading);
     }
 
     //2. x_e = S^{-1} b_e
     coarse_scalap_apply_Sinv_PRECISION( x, b, l, threading );
 
     if (!l->idle){
+	START_MASTER(threading)
+	g.scalap_oe_time -= MPI_Wtime();   // M2a: step 3
+	END_MASTER(threading)
 	//3. b_o <- b_o - D_oe x_e,  x_o = D_oo^{-1} b_o
 	coarse_n_hopping_term_PRECISION( b, x, op, _ODD_SITES, l, threading );
 	coarse_diag_oo_inv_PRECISION( x, b, op, l, threading );
+	START_MASTER(threading)
+	g.scalap_oe_time += MPI_Wtime();
+	END_MASTER(threading)
+	SYNC_CORES(threading);
 
         START_MASTER(threading)
         g.coarsest_solve_number ++;
@@ -1107,6 +1146,7 @@ void coarse_scalap_selftest_PRECISION( level_struct *l ){
 
     // keep solve statistics untouched
     int n0 = g.coarsest_solve_number; double t0s = g.coarsest_solve_time, t0c = g.scalap_comm_time;
+    double t0mv = g.scalap_mv_time, t0oe = g.scalap_oe_time;   // M2a
 
     //test 1: full system
     srand(1234);
@@ -1140,6 +1180,7 @@ void coarse_scalap_selftest_PRECISION( level_struct *l ){
     }
 
     g.coarsest_solve_number = n0; g.coarsest_solve_time = t0s; g.scalap_comm_time = t0c;
+    g.scalap_mv_time = t0mv; g.scalap_oe_time = t0oe;   // M2a
     FREE(b, complex_PRECISION, vs); FREE(w, complex_PRECISION, vs);
     FREE(x, complex_PRECISION, vs); FREE(r, complex_PRECISION, vs);
 }
