@@ -2187,6 +2187,54 @@ void richardson_update_omega_PRECISION( gmres_PRECISION_struct *p, level_struct 
 }
 
 
+void richardson_omega_precompute_PRECISION( level_struct *l, struct Thread *threading ) {
+
+/*********************************************************************************
+* Estimates omega of the Richardson smoother (power iteration) on all levels on
+* which the smoother is used in the solve phase, BEFORE the solve starts. This
+* keeps the power iteration out of the measured solve time.
+* - Only levels whose omega is flagged as outdated (richardson_update_omega==1)
+*   are processed, afterwards the flag is cleared.
+* - The lazy estimation inside richardson_PRECISION stays as fallback, e.g. if
+*   the solver is used via the library interface (no call of this function).
+* - Has to be called by all threads, outside of the setup phase (g.in_setup==0),
+*   l has to be the finest level (depth 0).
+*********************************************************************************/
+
+  // nothing to do if Richardson is not used in the solve phase
+  if ( g.method != 2 || !RICHARDSON_ACTIVE ) return;
+
+  double t0=0, t1=0;
+  int n_levels = 0;
+
+  START_MASTER(threading)
+  t0 = MPI_Wtime();
+  END_MASTER(threading)
+
+  // same choice of the gmres struct as in smoother_PRECISION (vcycle_generic.c),
+  // the coarsest level has no smoother, idle processes do not smooth on that level
+  for ( level_struct *lx = l; lx->level > 0 && !lx->idle; lx = lx->next_level ) {
+    gmres_PRECISION_struct *px = (lx->depth==0) ? (gmres_PRECISION_struct*) &(g.p_MP.sp)
+                                                : &(lx->p_PRECISION);
+    if ( px->richardson_update_omega == 1 ) {
+      richardson_update_omega_PRECISION( px, lx, threading );
+      START_LOCKED_MASTER(threading)
+      px->richardson_update_omega = 0;
+      printf0("depth %d: Richardson omega = %le\n", lx->depth, (double)px->richardson_omega );
+      END_LOCKED_MASTER(threading)
+      n_levels++;
+    }
+  }
+
+  START_MASTER(threading)
+  t1 = MPI_Wtime();
+  if ( n_levels > 0 )
+    printf0("Richardson omega pre-computation (power iteration) time (seconds) : %f\n", t1-t0 );
+  END_MASTER(threading)
+  SYNC_MASTER_TO_ALL(threading)
+}
+
+
 void local_minres_PRECISION( vector_PRECISION phi, vector_PRECISION eta, vector_PRECISION latest_iter,
                              int start, schwarz_PRECISION_struct *s, level_struct *l, struct Thread *threading ) {
   

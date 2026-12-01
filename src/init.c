@@ -1274,10 +1274,8 @@ void validate_parameters( int ls, level_struct *l ) {
     if ( g.num_levels > 2 && !g.kcycle )
       error0("richardson smoother: 1 with more than 2 levels requires kcycle: 1\n");
     ASSERT( g.richardson_pi_iters > 0 );
-    // note: ASCENDING is not fully parenthesized, hence the extra brackets
-    if ( !( ASCENDING( _RICHARDSON_SETUP_AND_SOLVE, g.richardson_phase, _RICHARDSON_SOLVE_ONLY ) ) )
-      error0("richardson smoother phase: %d invalid (0 = setup and solve, 1 = setup only, 2 = solve only)\n",
-             g.richardson_phase );
+    // richardson smoother phase: 0 = setup and solve, 1 = setup only, 2 = solve only
+    ASSERT( ASCENDING( _RICHARDSON_SETUP_AND_SOLVE, g.richardson_phase, _RICHARDSON_SOLVE_ONLY ) );
   } else if ( g.richardson_phase != _RICHARDSON_SETUP_AND_SOLVE ) {
     warning0("richardson smoother phase: %d is ignored since richardson smoother: 0\n", g.richardson_phase );
   }
