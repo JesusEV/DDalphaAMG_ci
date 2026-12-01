@@ -278,9 +278,12 @@ void method_setup( vector_double *V, level_struct *l, struct Thread *threading )
     if ( g.method > 0 ) {
       printf0("+----------------------------------------------------------+\n");
       printf0("|%17s cycles: %-6d                          |\n", "preconditioner", l->n_cy );
-      if ( g.method == 2 && g.richardson )
-        printf0("|                smoother: %-26s      |\n", "Richardson (omega via PI)" );
-      else
+      if ( g.method == 2 && g.richardson ) {
+        printf0("|          setup smoother: %-26s      |\n",
+                g.richardson_phase!=_RICHARDSON_SOLVE_ONLY?"Richardson (omega via PI)":"red-black Schwarz" );
+        printf0("|          solve smoother: %-26s      |\n",
+                g.richardson_phase!=_RICHARDSON_SETUP_ONLY?"Richardson (omega via PI)":"red-black Schwarz" );
+      } else
         printf0("|            inner solver: %-26s      |\n", g.method==4?"GMRES":"minimal residual iteration" );
       printf0("|               precision: %6s                          |\n", g.mixed_precision?"single":"double" );
     }
@@ -1081,6 +1084,10 @@ void read_solver_parameters( FILE *in, level_struct *l ) {
   read_parameter( &save_pt, "richardson smoother:", "%d", 1, in, _DEFAULT_SET );
   save_pt = &(g.richardson_pi_iters); g.richardson_pi_iters = 5;
   read_parameter( &save_pt, "richardson power iterations:", "%d", 1, in, _DEFAULT_SET );
+  // phase(s) in which Richardson is used: 0 = setup and solve, 1 = setup only, 2 = solve only
+  // (in the other phase red-black Schwarz is used)
+  save_pt = &(g.richardson_phase); g.richardson_phase = _RICHARDSON_SETUP_AND_SOLVE;
+  read_parameter( &save_pt, "richardson smoother phase:", "%d", 1, in, _DEFAULT_SET );
   save_pt = &(g.restart); g.restart = 30;
   read_parameter( &save_pt, "iterations between restarts:", "%d", 1, in, _DEFAULT_SET );
   save_pt = &(g.max_restart); g.max_restart = 20;
@@ -1188,6 +1195,12 @@ void validate_parameters( int ls, level_struct *l ) {
     if ( g.num_levels > 2 && !g.kcycle )
       error0("richardson smoother: 1 with more than 2 levels requires kcycle: 1\n");
     ASSERT( g.richardson_pi_iters > 0 );
+    // note: ASCENDING is not fully parenthesized, hence the extra brackets
+    if ( !( ASCENDING( _RICHARDSON_SETUP_AND_SOLVE, g.richardson_phase, _RICHARDSON_SOLVE_ONLY ) ) )
+      error0("richardson smoother phase: %d invalid (0 = setup and solve, 1 = setup only, 2 = solve only)\n",
+             g.richardson_phase );
+  } else if ( g.richardson_phase != _RICHARDSON_SETUP_AND_SOLVE ) {
+    warning0("richardson smoother phase: %d is ignored since richardson smoother: 0\n", g.richardson_phase );
   }
   
   ASSERT( IMPLIES( g.vt.evaluation, g.rhs <= 2 ) );
