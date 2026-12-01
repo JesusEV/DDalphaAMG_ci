@@ -308,6 +308,16 @@ enum {
   _CGNR_ERR,
   _NUM_OPTB
 };
+  // phases in which the Richardson smoother is used (ini: "richardson smoother phase:")
+  enum { _RICHARDSON_SETUP_AND_SOLVE, _RICHARDSON_SETUP_ONLY, _RICHARDSON_SOLVE_ONLY };
+  
+  // 1 if the Richardson smoother is to be used in the current phase (g.in_setup decides
+  // between setup and solve phase), 0 if red-black Schwarz is to be used instead
+  #define RICHARDSON_ACTIVE ( g.richardson && \
+    ( g.richardson_phase == _RICHARDSON_SETUP_AND_SOLVE || \
+      ( g.in_setup ? ( g.richardson_phase == _RICHARDSON_SETUP_ONLY ) \
+                   : ( g.richardson_phase == _RICHARDSON_SOLVE_ONLY ) ) ) )
+  
 
 typedef struct block_struct {
   int start, color, no_comm, *bt;
@@ -469,7 +479,7 @@ typedef struct block_struct {
         **global_lattice, **local_lattice, **block_lattice, 
         *post_smooth_iter, *block_iter, *setup_iter, *ncycle,
         method, odd_even, rhs, propagator_coords[4],
-        richardson, richardson_pi_iters,
+        richardson, richardson_pi_iters, richardson_phase,
         interpolation, randomize, *num_eig_vect, num_coarse_eig_vect, kcycle, wcycle, mixed_precision,
         restart, max_restart, kcycle_restart, kcycle_max_restart, coarse_iter, coarse_restart;
     double tol, coarse_tol, kcycle_tol, csw, rho, *relax_fac;

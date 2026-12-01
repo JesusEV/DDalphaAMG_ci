@@ -34,7 +34,9 @@ void smoother_PRECISION( vector_PRECISION phi, vector_PRECISION Dphi, vector_PRE
   if ( g.method == 1 ) {
     additive_schwarz_PRECISION( phi, Dphi, eta, n, res, &(l->s_PRECISION), l, threading );
   } else if ( g.method == 2 ) {
-    if ( g.richardson ) {
+    // RICHARDSON_ACTIVE: Richardson switched on via ini and allowed in the current
+    // phase (setup/solve, see "richardson smoother phase:"), otherwise red-black Schwarz
+    if ( RICHARDSON_ACTIVE ) {
       // Richardson smoother: on depth 0 the float part of the mixed-precision
       // outer FGMRES provides operator + buffers (therefore mixed_precision>0),
       // on coarser levels the K-cycle FGMRES struct of that level is used
