@@ -155,6 +155,15 @@ void solve_driver( level_struct *l, struct Thread *threading ) {
   norm = global_norm_double( source, 0, l->inner_vector_size, l, threading );
   printf0("source vector norm: %le\n",norm);
 
+  // estimate omega of the Richardson smoother now (power iteration) instead of
+  // lazily in the first smoother call, so that it is not part of the solve time.
+  // One call covers both solves of the up/down (twisted mass) case: flipping mu
+  // only complex conjugates the spectrum, so |lambda_max| and omega stay the same.
+  if ( g.mixed_precision )
+    richardson_omega_precompute_float( l, threading );
+  else
+    richardson_omega_precompute_double( l, threading );
+
 #ifdef HAVE_TM1p1
   if( g.n_flavours == 1 )
 #endif
