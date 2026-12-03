@@ -263,6 +263,20 @@
     lapack_int myrow, myrow2d, mycol2d;
     MPI_Comm ready_comm;
     int ready_loop;                 // 1: protocol active (set in coarse_scalap_ready_loop_setup_PRECISION)
+    // optional own grid for the solves ("scalap solve grid rows/cols", "scalap solve blocksize"):
+    // the factorization runs on the 2D grid above (all processes), afterwards S^{-1} is
+    // moved once to the solve grid. The solves then only involve the union of the 1D grid
+    // (processes active on the coarsest level) and the solve grid.
+    int solve_separate;             // 1: solve grid differs from the factorization grid
+    int in_solve_union;             // 1: this process takes part in the solves
+    vector_PRECISION S_s;           // S^{-1} on the solve grid
+    vector_PRECISION rhs_s, sol_s;  // even part of rhs / solution on the solve grid
+    lapack_int desc_mat_s[9], desc_vec_s[9];
+    lapack_int blacs_ctxt_s;        // solve grid (-1 if not a member)
+    lapack_int blacs_ctxt_u;        // 1 x P_u grid over the union (context for the vector pgemr2d)
+    lapack_int myrow_s, mycol_s;
+    long len_mat_s, len_vec_s;
+    MPI_Comm comm_s, comm_u;
 #endif
   } ds_wrapper_PRECISION_struct; // wrapper for direct solver (for coarsest
                                  // level)

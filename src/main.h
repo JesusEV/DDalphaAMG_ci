@@ -515,6 +515,7 @@ typedef struct block_struct {
     double scalap_mv_time, scalap_oe_time;
     lapack_int prow2d, pcol2d;
     lapack_int bs2d;
+    lapack_int prow_s, pcol_s, bs_s;   // grid and block size for the solves (default: as above)
 #endif
     // profiling, analysis, output
     int coarse_iter_count, iter_count, iterator, print, conf_flag, setup_flag, in_setup;

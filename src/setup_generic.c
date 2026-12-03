@@ -816,7 +816,18 @@ void direct_solver_PRECISION_free(level_struct *lx){
 
       if ( g.ds->ready_comm != MPI_COMM_NULL ) MPI_Comm_free( &(g.ds->ready_comm) );
 
-      blacs_gridexit_( &(g.ds->blacs_ctxt1d));
+      // separate solve grid
+      if ( g.ds->solve_separate ) {
+	  FREE( g.ds->S_s, complex_float, g.ds->len_mat_s );
+	  FREE( g.ds->rhs_s, complex_float, g.ds->len_vec_s );
+	  FREE( g.ds->sol_s, complex_float, g.ds->len_vec_s );
+	  if ( g.ds->blacs_ctxt_s >= 0 ) blacs_gridexit_( &(g.ds->blacs_ctxt_s) );
+	  if ( g.ds->blacs_ctxt_u >= 0 ) blacs_gridexit_( &(g.ds->blacs_ctxt_u) );
+	  if ( g.ds->comm_s != MPI_COMM_NULL ) MPI_Comm_free( &(g.ds->comm_s) );
+	  if ( g.ds->comm_u != MPI_COMM_NULL ) MPI_Comm_free( &(g.ds->comm_u) );
+      }
+
+      if ( g.ds->blacs_ctxt1d >= 0 ) blacs_gridexit_( &(g.ds->blacs_ctxt1d));	// -1 on idle processes
       blacs_gridexit_( &(g.ds->blacs_ctxt2d));
 #endif
   }

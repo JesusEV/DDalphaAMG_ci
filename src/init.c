@@ -1137,6 +1137,13 @@ void read_solver_parameters( FILE *in, level_struct *l ) {
   //use blocksize for 2d cyclic pattern from input file
   save_pt = &(g.bs2d); g.bs2d = 32;
   read_parameter( &save_pt, "scalap 2d blocksize:", "%d", 1, in, _DEFAULT_SET );
+
+  save_pt = &(g.prow_s); g.prow_s = g.prow2d;
+  read_parameter( &save_pt, "scalap solve grid rows:", "%d", 1, in, _DEFAULT_SET );
+  save_pt = &(g.pcol_s); g.pcol_s = g.pcol2d;
+  read_parameter( &save_pt, "scalap solve grid cols:", "%d", 1, in, _DEFAULT_SET );
+  save_pt = &(g.bs_s); g.bs_s = g.bs2d;
+  read_parameter( &save_pt, "scalap solve blocksize:", "%d", 1, in, _DEFAULT_SET );
 #endif
 
   save_pt = &(g.setup_m0); g.setup_m0 = g.m0;

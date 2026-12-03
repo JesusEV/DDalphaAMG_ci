@@ -43,6 +43,20 @@ void direct_solver_init( ds_wrapper_float_struct *ds ){
     ds->mycol2d = -1;
     ds->ready_comm = MPI_COMM_NULL;
     ds->ready_loop = 0;
+    ds->solve_separate = 0;
+    ds->in_solve_union = 1;
+    ds->S_s = NULL;
+    ds->rhs_s = NULL;
+    ds->sol_s = NULL;
+    for (int i = 0; i < 9; i++) { ds->desc_mat_s[i] = 0; ds->desc_vec_s[i] = 0; }
+    ds->blacs_ctxt_s = -1;
+    ds->blacs_ctxt_u = -1;
+    ds->myrow_s = -1;
+    ds->mycol_s = -1;
+    ds->len_mat_s = 0;
+    ds->len_vec_s = 0;
+    ds->comm_s = MPI_COMM_NULL;
+    ds->comm_u = MPI_COMM_NULL;
 #endif
 }
 

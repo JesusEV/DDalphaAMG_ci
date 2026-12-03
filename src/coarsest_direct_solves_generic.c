@@ -810,6 +810,126 @@ static void scalap_desc_placeholder_PRECISION( lapack_int *desc, lapack_int ictx
 }
 
 
+/* ---------------------------------------------------------------------------
+ * Own grid for the solves (prow_s x pcol_s, block size bs_s)
+ *
+ * The factorization (pcgemm, pcgetrf, pcgetri) runs on the prow2d x pcol2d grid
+ * over all processes. Afterwards S^{-1} is moved once (pgemr2d) to the solve grid.
+ * In the solves only the union U of the 1D grid (processes active on the coarsest
+ * level) and the solve grid takes part; all other processes skip step 2.
+ *
+ * Processes of the solve grid, in this order (position k -> grid row k % prow_s,
+ * column k / prow_s, as for the other grids):
+ *   1. the processes active on the coarsest level (in level_comm order),
+ *   2. then the idle ones (in MPI_COMM_WORLD order).
+ * With prow_s * pcol_s <= number of processes active on the coarsest level, U is
+ * just the 1D grid: idle processes are not involved in the solves at all.
+ * ------------------------------------------------------------------------- */
+static void scalap_init_solve_grid_PRECISION( level_struct *l ){
+
+    lapack_int izero = 0, ione = 1, info = 0;
+    lapack_int N_h = g.ds->N_h;
+    lapack_int nprow_s = g.prow_s, npcol_s = g.pcol_s, bs_s = g.bs_s;
+    int P = g.num_processes, P_s = (int) (nprow_s * npcol_s);
+
+    g.ds->solve_separate = ( g.prow_s != g.prow2d || g.pcol_s != g.pcol2d || g.bs_s != g.bs2d );
+    if ( !g.ds->solve_separate ) {
+	g.ds->in_solve_union = 1;
+	return;
+    }
+
+    if ( nprow_s < 1 || npcol_s < 1 || P_s > P )
+	error0("coarse_scalap: invalid solve grid %d x %d (number of processes: %d)\n", (int) nprow_s, (int) npcol_s, P);
+    if ( bs_s < 1 )
+	error0("coarse_scalap: invalid solve blocksize %d\n", (int) bs_s);
+    if ( g.prow2d * g.pcol2d != P )
+	error0("coarse_scalap: a separate solve grid needs a factorization grid over all processes (scalap 2d grid rows x cols = %d)\n", P);
+
+    //1. order of the processes: coarsest active ones (level_comm order) first, then the idle ones
+    int wrank = 0, lrank = -1;
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+    if ( !l->idle ) MPI_Comm_rank( l->gs_PRECISION.level_comm, &lrank );
+    int *lranks = NULL, *order = NULL;
+    MALLOC( lranks, int, P );
+    MALLOC( order, int, P );
+    MPI_Allgather( &lrank, 1, MPI_INT, lranks, 1, MPI_INT, MPI_COMM_WORLD );
+    int num_active = 0;
+    for ( int w = 0; w < P; w++ ) if ( lranks[w] >= 0 ) { order[lranks[w]] = w; num_active++; }
+    int k = num_active;
+    for ( int w = 0; w < P; w++ ) if ( lranks[w] < 0 ) order[k++] = w;
+    int my_pos = -1;
+    for ( k = 0; k < P; k++ ) if ( order[k] == wrank ) my_pos = k;
+    FREE( lranks, int, P );
+    FREE( order, int, P );
+
+    int in_s = ( my_pos < P_s );
+    int in_u = ( in_s || !l->idle );
+    g.ds->in_solve_union = in_u;
+
+    //2. communicators (only members call blacs_gridmap on them)
+    MPI_Comm_split( MPI_COMM_WORLD, in_s ? 0 : MPI_UNDEFINED, my_pos, &(g.ds->comm_s) );
+    MPI_Comm_split( MPI_COMM_WORLD, in_u ? 0 : MPI_UNDEFINED, wrank, &(g.ds->comm_u) );
+
+    //3. BLACS grids
+    g.ds->myrow_s = -1; g.ds->mycol_s = -1;
+    g.ds->blacs_ctxt_s = -1; g.ds->blacs_ctxt_u = -1;
+    if ( in_s ) {
+	lapack_int ictxt = MPI_Comm_c2f( g.ds->comm_s );
+	lapack_int *usermap = NULL;
+	MALLOC( usermap, lapack_int, P_s );
+	for ( int i = 0; i < P_s; i++ ) usermap[i] = i;	// comm_s is ordered by the grid position
+	blacs_gridmap_( &ictxt, usermap, &nprow_s, &nprow_s, &npcol_s );
+	blacs_gridinfo_( &ictxt, &nprow_s, &npcol_s, &(g.ds->myrow_s), &(g.ds->mycol_s) );
+	g.ds->blacs_ctxt_s = ictxt;
+	FREE( usermap, lapack_int, P_s );
+    }
+    int P_u = 0;
+    if ( in_u ) {
+	MPI_Comm_size( g.ds->comm_u, &P_u );
+	lapack_int ictxt = MPI_Comm_c2f( g.ds->comm_u );
+	lapack_int one = 1, npu = P_u, myr = -1, myc = -1;
+	lapack_int *usermap = NULL;
+	MALLOC( usermap, lapack_int, P_u );
+	for ( int i = 0; i < P_u; i++ ) usermap[i] = i;
+	blacs_gridmap_( &ictxt, usermap, &one, &one, &npu );
+	blacs_gridinfo_( &ictxt, &one, &npu, &myr, &myc );
+	g.ds->blacs_ctxt_u = ictxt;
+	FREE( usermap, lapack_int, P_u );
+    }
+
+    //4. descriptors and arrays (exact local sizes from numroc)
+    lapack_int numr = 0, numc = 0;
+    if ( g.ds->myrow_s >= 0 ) {
+	numr = numroc_( &N_h, &bs_s, &(g.ds->myrow_s), &izero, &nprow_s );
+	numc = numroc_( &N_h, &bs_s, &(g.ds->mycol_s), &izero, &npcol_s );
+	lapack_int lld = numr > 1 ? numr : 1;
+	descinit_( g.ds->desc_mat_s, &N_h, &N_h, &bs_s, &bs_s, &izero, &izero, &(g.ds->blacs_ctxt_s), &lld, &info );
+	if (info != 0) error0("Error in descinit for desc_mat_s, info = %d\n", info);
+	descinit_( g.ds->desc_vec_s, &N_h, &ione, &bs_s, &ione, &izero, &izero, &(g.ds->blacs_ctxt_s), &lld, &info );
+	if (info != 0) error0("Error in descinit for desc_vec_s, info = %d\n", info);
+    } else {
+	scalap_desc_placeholder_PRECISION( g.ds->desc_mat_s, -1 );
+	scalap_desc_placeholder_PRECISION( g.ds->desc_vec_s, -1 );
+    }
+    g.ds->len_mat_s = MAX( (long) numr * (long) numc, 1 );
+    g.ds->len_vec_s = MAX( (long) numr, 1 );
+    MALLOC( g.ds->S_s, complex_float, g.ds->len_mat_s );
+    MALLOC( g.ds->rhs_s, complex_float, g.ds->len_vec_s );
+    MALLOC( g.ds->sol_s, complex_float, g.ds->len_vec_s );
+    memset( g.ds->S_s, 0, g.ds->len_mat_s * sizeof(complex_float) );
+    memset( g.ds->rhs_s, 0, g.ds->len_vec_s * sizeof(complex_float) );
+    memset( g.ds->sol_s, 0, g.ds->len_vec_s * sizeof(complex_float) );
+
+    int P_u_glob = 0, in_u_int = in_u;
+    MPI_Allreduce( &in_u_int, &P_u_glob, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
+    long nb = ( (long) N_h + bs_s - 1 ) / bs_s;
+    printf0("coarse_scalap_init: solve grid %d x %d, bs_s = %d (%ld blocks -> %.1lf / %.1lf per process row / column), "
+	    "%d of %d processes take part in the solves (%d active on the coarsest level)\n",
+	    (int) g.prow_s, (int) g.pcol_s, (int) bs_s, nb, (double) nb / g.prow_s, (double) nb / g.pcol_s,
+	    P_u_glob, P, num_active);
+}
+
+
 void coarse_scalap_init_PRECISION(level_struct *l, struct Thread *threading){
 
     lapack_int izero = 0, ione = 1, info = 0;
@@ -853,8 +973,12 @@ void coarse_scalap_init_PRECISION(level_struct *l, struct Thread *threading){
 	descinit_( g.ds->desc_vec1d, &N_h, &ione, &bs_h, &ione, &izero, &izero, &ictxt1d, &lld1d, &info);
 	if (info != 0) error0("Error in descinit for desc_vec1d, info = %d\n", info);
     } else {
-	scalap_desc_placeholder_PRECISION( g.ds->desc_mat1d, ictxt1d );
-	scalap_desc_placeholder_PRECISION( g.ds->desc_vec1d, ictxt1d );
+	// not part of the 1D grid: context -1 (ScaLAPACK convention for non-members).
+	// MPI_Comm_c2f(MPI_COMM_NULL) could coincide with a valid BLACS context
+	// (e.g. the solve grid) and would then be misinterpreted by pgemr2d.
+	g.ds->blacs_ctxt1d = -1;
+	scalap_desc_placeholder_PRECISION( g.ds->desc_mat1d, -1 );
+	scalap_desc_placeholder_PRECISION( g.ds->desc_vec1d, -1 );
     }
 
     //2. Initialize 2D - cyclic Blacs-Grid for performing fast calculation
@@ -923,6 +1047,9 @@ void coarse_scalap_init_PRECISION(level_struct *l, struct Thread *threading){
 
     printf0("coarse_scalap_init: Schur complement of order N_h = %ld (full system N = %ld), 2D grid %ld x %ld, bs2d = %ld\n",
 	    (long) N_h, 2*(long) N_h, (long) nprow2d, (long) npcol2d, (long) bs2d);
+
+    //5. optional own grid for the solves
+    scalap_init_solve_grid_PRECISION( l );
 }
 
 
@@ -1037,10 +1164,22 @@ void coarse_scalap_factorize_PRECISION( level_struct *l, struct Thread *threadin
     }
     MPI_Barrier( MPI_COMM_WORLD ); t_getri = MPI_Wtime() - t_m2a;
 
+    //5. move S^{-1} once to the solve grid (all processes are in the factorization
+    //   grid, hence blacs_ctxt2d contains both grids)
+    double t_redist = 0;
+    if ( g.ds->solve_separate ) {
+	t_m2a = MPI_Wtime();
+	pgemr2d_PRECISION( &N_h, &N_h, g.ds->S2d, &ione, &ione, g.ds->desc_mat2d,
+			   g.ds->S_s, &ione, &ione, g.ds->desc_mat_s, &(g.ds->blacs_ctxt2d) );
+	MPI_Barrier( MPI_COMM_WORLD ); t_redist = MPI_Wtime() - t_m2a;
+    }
+
     // M2a: output lines (text must stay as is, auswertung.py parses it)
     printf0("scalap factorize: form S (1D->2D + pcgemm) time (seconds) : %lf\n", t_form_S);
     printf0("scalap factorize: pcgetrf time (seconds) : %lf\n", t_getrf);
     printf0("scalap factorize: pcgetri time (seconds) : %lf\n", t_getri);
+    if ( g.ds->solve_separate )
+	printf0("scalap factorize: move S^-1 to the solve grid time (seconds) : %lf\n", t_redist);
 }
 
 
@@ -1054,16 +1193,21 @@ void coarse_scalap_apply_Sinv_PRECISION( vector_PRECISION x, vector_PRECISION b,
     char trans = 'N';
     complex_PRECISION alpha = 1.0, beta = 0.0;
 
-    //rhs2d = b_e
+    // separate solve grid: processes outside of (1D grid u solve grid) are not involved
+    if ( !g.ds->in_solve_union ) return;
+    int sep = g.ds->solve_separate;
+
+    //rhs = b_e
     scalap_1d_2d_vec_PRECISION( b, l, threading );
-    //sol2d = S^{-1} rhs2d   (separate output vector, PBLAS does not allow x == y)
+    //sol = S^{-1} rhs   (separate output vector, PBLAS does not allow x == y)
     START_MASTER(threading)
     g.scalap_mv_time -= MPI_Wtime();   // M2a
     END_MASTER(threading)
-    if ( g.ds->myrow2d >= 0 ){
-	pgemv_PRECISION( &trans, &N_h, &N_h, &alpha, g.ds->S2d, &ione, &ione, g.ds->desc_mat2d,
-			 g.ds->rhs2d, &ione, &ione, g.ds->desc_vec2d, &ione,
-			 &beta, g.ds->sol2d, &ione, &ione, g.ds->desc_vec2d, &ione );
+    if ( ( sep ? g.ds->myrow_s : g.ds->myrow2d ) >= 0 ){
+	pgemv_PRECISION( &trans, &N_h, &N_h, &alpha,
+			 sep ? g.ds->S_s : g.ds->S2d, &ione, &ione, sep ? g.ds->desc_mat_s : g.ds->desc_mat2d,
+			 sep ? g.ds->rhs_s : g.ds->rhs2d, &ione, &ione, sep ? g.ds->desc_vec_s : g.ds->desc_vec2d, &ione,
+			 &beta, sep ? g.ds->sol_s : g.ds->sol2d, &ione, &ione, sep ? g.ds->desc_vec_s : g.ds->desc_vec2d, &ione );
     }
     START_MASTER(threading)
     g.scalap_mv_time += MPI_Wtime();   // M2a
@@ -1220,11 +1364,12 @@ static inline void scalap_ready_bcast_PRECISION( int cmd[2] ) {
 void coarse_scalap_ready_loop_setup_PRECISION( level_struct *l, struct Thread *threading ){
     // idle processes on a level whose FGMRES is skipped (K-cycle branch in vcycle:
     // next_level with depth 1 .. num_levels-2)
+    // (with a separate solve grid only processes that take part in the solves count)
     int idle_local = 0, idle_any = 0;
     level_struct *lx = l;
     for ( int d = 1; d <= g.num_levels-2; d++ ) {
 	lx = lx->next_level;
-	if ( lx->idle ) idle_local = 1;
+	if ( lx->idle && g.ds->in_solve_union ) idle_local = 1;
     }
     MPI_Allreduce( &idle_local, &idle_any, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD );
 
@@ -1236,6 +1381,8 @@ void coarse_scalap_ready_loop_setup_PRECISION( level_struct *l, struct Thread *t
 	if ( g.ds->ready_comm == MPI_COMM_NULL )
 	    MPI_Comm_dup( MPI_COMM_WORLD, &(g.ds->ready_comm) );
 	printf0("coarse_scalap: ready loop active (K-cycle, idle processes before the penultimate level)\n");
+    } else if ( g.kcycle && g.wcycle != 1 && g.ds->solve_separate ) {
+	printf0("coarse_scalap: ready loop not needed (all processes of the solves are active on every level)\n");
     }
 }
 
@@ -1309,7 +1456,12 @@ void scalap_1d_2d_vec_PRECISION( vector_PRECISION vec, level_struct *l, struct T
     lapack_int ione = 1; //starting indices
 
     //pgemr2d_PRECISION( m, n, a, ia, ja, desca, b, ib, jb, descb, ictxt);
-    if (g.ds->myrow >= 0 || g.ds->myrow2d >= 0){
+    if ( g.ds->solve_separate ) {
+	// union context: processes of the 1D grid and of the solve grid
+	if ( g.ds->in_solve_union )
+	    pgemr2d_PRECISION( &N_h, &ione, vec, &ione, &ione, g.ds->desc_vec1d,
+		g.ds->rhs_s, &ione, &ione, g.ds->desc_vec_s, &(g.ds->blacs_ctxt_u) );
+    } else if (g.ds->myrow >= 0 || g.ds->myrow2d >= 0){
 	pgemr2d_PRECISION( &N_h, &ione, vec, &ione, &ione, g.ds->desc_vec1d,
 	    g.ds->rhs2d, &ione, &ione, g.ds->desc_vec2d, &(g.ds->blacs_ctxt2d) );
     }
@@ -1331,7 +1483,11 @@ void scalap_2d_1d_vec_PRECISION( vector_PRECISION vec, level_struct *l, struct T
     lapack_int ione = 1; //starting indices
 
     //pgemr2d_PRECISION( m, n, a, ia, ja, desca, b, ib, jb, descb, ictxt);
-    if (g.ds->myrow >= 0 || g.ds->myrow2d >= 0){
+    if ( g.ds->solve_separate ) {
+	if ( g.ds->in_solve_union )
+	    pgemr2d_PRECISION( &N_h, &ione, g.ds->sol_s, &ione, &ione, g.ds->desc_vec_s,
+		vec, &ione, &ione, g.ds->desc_vec1d, &(g.ds->blacs_ctxt_u) );
+    } else if (g.ds->myrow >= 0 || g.ds->myrow2d >= 0){
 	pgemr2d_PRECISION( &N_h, &ione, g.ds->sol2d, &ione, &ione, g.ds->desc_vec2d,
 	    vec, &ione, &ione, g.ds->desc_vec1d, &(g.ds->blacs_ctxt2d) );
     }
