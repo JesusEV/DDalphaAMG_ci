@@ -41,6 +41,8 @@ void direct_solver_init( ds_wrapper_float_struct *ds ){
     ds->myrow = -1;
     ds->myrow2d = -1;
     ds->mycol2d = -1;
+    ds->ready_comm = MPI_COMM_NULL;
+    ds->ready_loop = 0;
 #endif
 }
 

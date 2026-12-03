@@ -257,6 +257,7 @@ void method_setup( vector_double *V, level_struct *l, struct Thread *threading )
 	MPI_Barrier(MPI_COMM_WORLD);
 
 	    coarse_scalap_init_float( lx, threading); //initialize communicators, descs ... 
+	    coarse_scalap_ready_loop_setup_float( l, threading ); //K-cycle + agglomeration: ready loop for idle processes
       printf0("coarse_scalap_init_float done!\n"); fflush(stdout);
 	MPI_Barrier(MPI_COMM_WORLD);
 

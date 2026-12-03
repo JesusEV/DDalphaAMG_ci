@@ -1186,6 +1186,101 @@ void coarse_scalap_selftest_PRECISION( level_struct *l ){
 }
 
 
+/* ---------------------------------------------------------------------------
+ * Ready loop for the K-cycle with process agglomeration before the
+ * coarsest level (see coarsest_direct_solves_generic.h).
+ *
+ * Example (4 levels, 16 -> 4 processes from d1 to d2): the 12 processes idle on
+ * d2 skip the FGMRES on d2 in vcycle(d1) and enter the ready loop for depth 2.
+ * Each direct solve inside that FGMRES is announced by rank 0 (SOLVE), the end
+ * of the FGMRES as well (DONE, 2). With several agglomeration steps a process
+ * waits in the loop of the shallowest level it is idle on; DONE commands of
+ * deeper levels are ignored there.
+ * Every rank calls exactly the same sequence of broadcasts on ready_comm:
+ * rank 0 is never idle, all active processes follow its control flow (all
+ * decisions inside FGMRES are based on global reductions), all others are in
+ * a ready loop.
+ * ------------------------------------------------------------------------- */
+#ifndef SCALAP_READY_SOLVE
+#define SCALAP_READY_SOLVE 1
+#define SCALAP_READY_DONE  2
+#endif
+
+static inline int scalap_ready_active_PRECISION( void ) {
+    // the direct solver is only used in the solve phase (otherwise the
+    // iterative coarsest solver runs on the active processes only)
+    return g.ds->ready_loop && g.on_solve;
+}
+
+static inline void scalap_ready_bcast_PRECISION( int cmd[2] ) {
+    MPI_Bcast( cmd, 2, MPI_INT, 0, g.ds->ready_comm );
+}
+
+
+void coarse_scalap_ready_loop_setup_PRECISION( level_struct *l, struct Thread *threading ){
+    // idle processes on a level whose FGMRES is skipped (K-cycle branch in vcycle:
+    // next_level with depth 1 .. num_levels-2)
+    int idle_local = 0, idle_any = 0;
+    level_struct *lx = l;
+    for ( int d = 1; d <= g.num_levels-2; d++ ) {
+	lx = lx->next_level;
+	if ( lx->idle ) idle_local = 1;
+    }
+    MPI_Allreduce( &idle_local, &idle_any, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD );
+
+    g.ds->ready_loop = ( g.kcycle && g.wcycle != 1 && idle_any ) ? 1 : 0;
+
+    if ( g.ds->ready_loop ) {
+	if ( g.num_openmp_processes > 1 )
+	    error0("coarse_scalap: the ready loop (K-cycle + agglomeration) supports only one thread per process\n");
+	if ( g.ds->ready_comm == MPI_COMM_NULL )
+	    MPI_Comm_dup( MPI_COMM_WORLD, &(g.ds->ready_comm) );
+	printf0("coarse_scalap: ready loop active (K-cycle, idle processes before the penultimate level)\n");
+    }
+}
+
+
+void coarse_scalap_solve_cycle_PRECISION( vector_PRECISION x, vector_PRECISION b,
+					  level_struct *l, struct Thread *threading ){
+    if ( scalap_ready_active_PRECISION() ) {
+	int cmd[2] = { SCALAP_READY_SOLVE, l->depth };
+	scalap_ready_bcast_PRECISION( cmd );
+    }
+    coarse_scalap_solve_oddeven_PRECISION( x, b, l, threading );
+}
+
+
+void coarse_scalap_ready_loop_PRECISION( level_struct *l, struct Thread *threading ){
+    if ( !scalap_ready_active_PRECISION() ) return;
+
+    // coarsest level (this process is idle there as well)
+    level_struct *lc = l;
+    for ( int d = l->depth; d < g.num_levels-1; d++ ) lc = lc->next_level;
+
+    int cmd[2] = { 0, 0 };
+    while ( 1 ) {
+	scalap_ready_bcast_PRECISION( cmd );
+	if ( cmd[0] == SCALAP_READY_SOLVE ) {
+	    // idle on the coarsest level: only step 2 (redistribution + pgemv) is executed,
+	    // x and b are not touched (no rows in the 1D layout)
+	    coarse_scalap_solve_oddeven_PRECISION( lc->p_PRECISION.x, lc->p_PRECISION.b, lc, no_threading );
+	} else if ( cmd[0] == SCALAP_READY_DONE ) {
+	    if ( cmd[1] == l->depth ) break;	// FGMRES on our level finished
+	    // otherwise: FGMRES of a deeper level finished, keep waiting
+	} else {
+	    scalap_abort_PRECISION("coarse_scalap_ready_loop: unknown command", (long) cmd[0]);
+	}
+    }
+}
+
+
+void coarse_scalap_ready_done_PRECISION( level_struct *l, struct Thread *threading ){
+    if ( !scalap_ready_active_PRECISION() ) return;
+    int cmd[2] = { SCALAP_READY_DONE, l->depth };
+    scalap_ready_bcast_PRECISION( cmd );
+}
+
+
 void scalap_1d_2d_A_PRECISION(level_struct *l, struct Thread *threading){
     // copies D_ee, D_eo and D_oo^{-1} D_oe from the 1D to the 2D block cyclic pattern
     lapack_int N_h = g.ds->N_h;

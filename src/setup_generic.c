@@ -814,6 +814,8 @@ void direct_solver_PRECISION_free(level_struct *lx){
       if ( g.ds->work != NULL ) FREE( g.ds->work, complex_float, g.ds->lwork );
       if ( g.ds->iwork != NULL ) FREE( g.ds->iwork, lapack_int, g.ds->liwork );
 
+      if ( g.ds->ready_comm != MPI_COMM_NULL ) MPI_Comm_free( &(g.ds->ready_comm) );
+
       blacs_gridexit_( &(g.ds->blacs_ctxt1d));
       blacs_gridexit_( &(g.ds->blacs_ctxt2d));
 #endif

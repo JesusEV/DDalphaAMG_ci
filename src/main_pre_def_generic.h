@@ -261,6 +261,8 @@
     lapack_int blacs_ctxt1d;
     lapack_int blacs_ctxt2d;
     lapack_int myrow, myrow2d, mycol2d;
+    MPI_Comm ready_comm;
+    int ready_loop;                 // 1: protocol active (set in coarse_scalap_ready_loop_setup_PRECISION)
 #endif
   } ds_wrapper_PRECISION_struct; // wrapper for direct solver (for coarsest
                                  // level)

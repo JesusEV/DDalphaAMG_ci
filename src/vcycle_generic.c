@@ -138,7 +138,17 @@ void vcycle_PRECISION( vector_PRECISION phi, vector_PRECISION Dphi, vector_PRECI
 		    } else {
 			if ( !l->next_level->idle ) {
 			    fgmres_PRECISION( &(l->next_level->p_PRECISION), l->next_level, threading );
+#ifdef COARSE_SCALAP
+			    // releases the processes idle on next_level from their ready loop
+			    coarse_scalap_ready_done_PRECISION( l->next_level, threading );
+#endif
 			}
+#ifdef COARSE_SCALAP
+			else {
+			    // idle on next_level: take part in the direct solves of this FGMRES
+			    coarse_scalap_ready_loop_PRECISION( l->next_level, threading );
+			}
+#endif
 		    }
 		} else {
 		    vcycle_PRECISION( l->next_level->p_PRECISION.x, NULL, l->next_level->p_PRECISION.b, _NO_RES, l->next_level, threading );
@@ -164,8 +174,9 @@ void vcycle_PRECISION( vector_PRECISION phi, vector_PRECISION Dphi, vector_PRECI
 			if (g.on_solve){
 #if defined(COARSE_SCALAP)
 			    // direct solve on the odd-even Schur complement (overwrites b),
-			    // collective over all processes, also the idle ones
-			    coarse_scalap_solve_oddeven_PRECISION(
+			    // collective over all processes, also the idle ones (K-cycle:
+			    // announced to the processes waiting in the ready loop)
+			    coarse_scalap_solve_cycle_PRECISION(
 				  l->next_level->p_PRECISION.x,
 				  l->next_level->p_PRECISION.b,
 				  l->next_level, no_threading);

@@ -48,6 +48,32 @@ void coarse_scalap_setup_PRECISION(level_struct *l, struct Thread *threading);
 // BLACS grids, descriptors, one-time allocation of the 2D arrays and workspace
 void coarse_scalap_init_PRECISION(level_struct *l, struct Thread *threading);
 
+// --- ready loop (K-cycle + process agglomeration before the coarsest level) ---
+// With the K-cycle, processes idle on a level skip its FGMRES and would therefore
+// never reach the (collective) direct solve. Instead they wait in a ready loop.
+// Protocol: every command is an MPI_Bcast of {command, depth} from rank 0 on
+// g.ds->ready_comm, called by all processes: the active ones explicitly, the idle
+// ones inside the loop.
+//   SCALAP_READY_SOLVE        a direct solve follows, take part in step 2
+//   SCALAP_READY_DONE, depth  the FGMRES on level 'depth' has finished
+
+// decides once (collective over all processes) whether the protocol is needed:
+// K-cycle without W-cycle and idle processes on some level with depth 1 .. num_levels-2.
+// l is the finest level.
+void coarse_scalap_ready_loop_setup_PRECISION(level_struct *l, struct Thread *threading);
+
+// direct solve as called from the cycle: announces the solve to the waiting
+// processes (if the protocol is active) and solves (see coarse_scalap_solve_oddeven)
+void coarse_scalap_solve_cycle_PRECISION(vector_PRECISION x, vector_PRECISION b,
+                                         level_struct *l, struct Thread *threading);
+
+// called by processes idle on level l instead of the FGMRES on l: takes part in
+// every announced solve until the FGMRES on l has finished
+void coarse_scalap_ready_loop_PRECISION(level_struct *l, struct Thread *threading);
+
+// called by the processes active on level l right after the FGMRES on l
+void coarse_scalap_ready_done_PRECISION(level_struct *l, struct Thread *threading);
+
 // one-time test: ||b - D x||/||b|| and ||x_e - S^{-1} S x_e||/||x_e||
 void coarse_scalap_selftest_PRECISION(level_struct *l);
 
